@@ -169,6 +169,7 @@ kp2bw [-h] [-V] [-k PASSWORD] [-K FILE] [-b PASSWORD] [-o ID]
        [--metadata | --no-metadata] [--update | --no-update] [--force-update]
        [--include-oversize-secrets] [--folder | --no-folder] [--uri-match MODE]
        [--entry-id UUID] [--item-id UUID] [--preview [text|json]] [--preview-target]
+       [--verify EXPORT]
        [--password-history | --no-password-history] [--archive-history]
        [--map-templates] [--template-map JSON] [--ssh-map JSON] [--checkpoint PATH]
        [--fixup] [--totp-pps | --no-totp-pps]
@@ -198,6 +199,7 @@ kp2bw [-h] [-V] [-k PASSWORD] [-K FILE] [-b PASSWORD] [-o ID]
 | `--item-id UUID`                       | Sync only this existing Bitwarden item                                                                                                                                                              | -                                     |
 | `--preview`                            | [Preview the migration](https://github.com/kjanat/kp2bw/blob/HEAD/docs/migration-preview.md) as `text` (default) or `json`, without writing to Bitwarden                                            | -                                     |
 | `--preview-target`                     | With `--preview`: also inspect the destination vault without modifying it                                                                                                                           | -                                     |
+| `--verify EXPORT`                      | Check an unencrypted Bitwarden JSON export against the KeePass database, then exit ([details](#verify-a-migration))                                                                                 | -                                     |
 | `--password-history`                   | Import up to five previous passwords (default: on; disable with `--no-password-history`)                                                                                                            | `KP2BW_PASSWORD_HISTORY`              |
 | `--archive-history`                    | Archive full KeePass history, including historical secrets, as an attachment (default: off)                                                                                                         | `KP2BW_ARCHIVE_HISTORY`               |
 | `--map-templates`                      | Map KeePass templates to cards, identities and secure notes (default: off; [mapping guide](https://github.com/kjanat/kp2bw/blob/HEAD/docs/template-mapping.md))                                     | `KP2BW_MAP_TEMPLATES`                 |
@@ -233,6 +235,33 @@ from full KeePass paths such as `Work/Servers`.
 Because folders only duplicate the collection tree in your personal vault, `--bitwarden-org` defaults to **not**
 creating personal folders. Items are filed only into collections. Pass `--folder` (or `KP2BW_CREATE_FOLDERS=1`) to
 restore the personal folder tree alongside the collections.
+
+### Verify a migration
+
+A migration can succeed and still leave something behind, such as a rejected URL or an oversized secret. Export the
+vault and compare it with the database:
+
+```bash
+bw export --format json --raw >export.json
+kp2bw passwords.kdbx --verify export.json
+rm export.json
+```
+
+After an organization migration (`-o`), export the organization instead; an organization export has no folders, so they
+are not checked:
+
+```bash
+bw export --organizationid 00000000-0000-0000-0000-000000000000 --format json --raw >export.json
+```
+
+Each mismatch prints the entry UUID, the check and the reason, never a value. Exit status is 0 when nothing is missing,
+1 otherwise. It needs no Bitwarden CLI or password and changes nothing. It expects a default login migration, so entries
+excluded by filters, items imported with `--no-folder` from a grouped database and items mapped to other types are
+reported. Attachments are compared by the hashes kp2bw records on each item, since the export does not list files, and
+`history.json` archives are not checked.
+
+Verify before `--strip-ids`, which removes the fields that pair items with entries. The export is plaintext: delete it
+afterwards.
 
 ### URL handling
 

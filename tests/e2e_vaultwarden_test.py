@@ -1,5 +1,6 @@
 import difflib
 import hashlib
+import json
 import logging
 import struct
 import sys
@@ -53,7 +54,7 @@ from e2e_ssh_test import (
     run_ssh_rotation_test,
     run_ssh_test,
 )
-from e2e_support import Vault, vault_main
+from e2e_support import Vault, run, vault_main
 from e2e_templates_test import (
     run_templates_cli_test,
     run_templates_selected_test,
@@ -78,6 +79,7 @@ from snapshot import (
 from kp2bw.bw_types import BwItemResponse
 from kp2bw.convert import Converter
 from kp2bw.uri_mapping import is_url_attribute_key
+from kp2bw.verify import Export
 
 logger = logging.getLogger("e2e")
 
@@ -854,6 +856,100 @@ def run_ref_test(vault: Vault) -> None:
     print("live REF merge, TOTP, protection and idempotency regression passed")
 
 
+# The flags under which a migration is meant to lose nothing.
+LOSSLESS_FLAGS = (
+    "--no-skip-expired",
+    "--folder",
+    "--no-path-to-name",
+    "--no-map-templates",
+    "--no-interpret-uri-syntax",
+    "--include-oversize-secrets",
+    "--password-history",
+    "--archive-history",
+)
+
+
+def export_items(vault: Vault, source_ids: set[str], path: Path) -> None:
+    """Write the vault's JSON export, without other checks' migrated items."""
+    session = vault.client.inventory_session or ""
+    env = vault.detached_env({"BW_SESSION": session, "VW_SESSION": session})
+    run(vault.cli_command("sync"), env=env, secrets=(session,))
+    exported: Export = json.loads(
+        run(
+            vault.cli_command("export", "--format", "json", "--raw"),
+            env=env,
+            secrets=(session,),
+        ).stdout
+    )
+    exported["items"] = [
+        item
+        for item in exported.get("items", [])
+        if all(
+            field.get("value") in source_ids
+            for field in item.get("fields") or []
+            if field.get("name") == "KP2BW_ID"
+        )
+    ]
+    path.write_text(json.dumps(exported), encoding="utf-8")
+
+
+def remove_property(source: Path, title: str, name: str) -> None:
+    kp = PyKeePass(str(source), password=KP_PASSWORD)
+    entry = kp.find_entries(title=title, first=True)
+    assert entry is not None
+    entry.delete_custom_property(name)
+    kp.save()
+
+
+def run_verify_test(vault: Vault) -> None:
+    source = vault.tmp / "verify.kdbx"
+    create_keepass_snapshot(source, KP_PASSWORD)
+    entries = PyKeePass(str(source), password=KP_PASSWORD).entries or []
+    ids = {str(e.title): e.uuid.hex.upper() for e in entries}
+    export = vault.tmp / "verify-export.json"
+
+    def verify_export(expected: int) -> str:
+        export_items(vault, set(ids.values()), export)
+        return vault.kp2bw(
+            str(source),
+            "--keepass-password",
+            KP_PASSWORD,
+            "--verify",
+            str(export),
+            expected=expected,
+            env={"COLUMNS": "200"},
+        ).stdout
+
+    try:
+        vault.migrate(source, KP_PASSWORD, metadata=True, extra_args=LOSSLESS_FLAGS)
+        # No flag keeps a non-web URL scheme, so verify has to name that loss.
+        output = verify_export(1)
+        lost = f"{ids['Multi URL']} uris: KP2A_URL_5 not preserved"
+        assert output.splitlines()[:-1] == [lost], output
+        remove_property(source, "Multi URL", "KP2A_URL_5")
+        verify_export(0)
+
+        item = vault.item(ids["Bank Account"])
+        login = item.get("login")
+        assert login is not None
+        login["password"] = "corrupted"
+        vault.client.update_item(item["id"], item)
+        output = verify_export(1)
+        assert f"{ids['Bank Account']} credentials: password differs" in output, output
+    finally:
+        vault.delete(
+            *(
+                item["id"]
+                for item in vault.items()
+                if any(
+                    field["name"] == "KP2BW_ID" and field["value"] in ids.values()
+                    for field in item.get("fields") or []
+                )
+            )
+        )
+    print("live migration verification passed")
+
+
 # Goldens run first: they require a clean vault. Scope fixtures run after the
 # personal checks so their organization items never enter personal assertions.
 SUITE: dict[str, Callable[[Vault], None]] = {
@@ -888,6 +984,7 @@ SUITE: dict[str, Callable[[Vault], None]] = {
     "history_updates": run_history_updates_test,
     "field_limits": run_field_limits_test,
     "field_limits_org": run_field_limits_org_test,
+    "verify": run_verify_test,
     "scope": run_scope_test,
     "scope_report": run_scope_report_test,
     "scope_migrate_uris": run_scope_migrate_uris_test,

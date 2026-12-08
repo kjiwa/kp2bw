@@ -225,6 +225,14 @@ def test_fixups_script() -> None:
     run_script_main("fixups_test.py")
 
 
+def test_verify_script() -> None:
+    run_script_main("verify_test.py")
+
+
+def test_cli_verify_script() -> None:
+    run_script_main("cli_verify_test.py")
+
+
 def test_container_image_script() -> None:
     if os.environ.get("KP2BW_RUN_CONTAINER_TESTS") != "1":
         pytest.skip("set KP2BW_RUN_CONTAINER_TESTS=1 to test the production image")
