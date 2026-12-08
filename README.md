@@ -251,7 +251,7 @@ After an organization migration (`-o`), export the organization instead; an orga
 are not checked:
 
 ```bash
-bw export --organizationid <ORG_ID> --format json --raw >export.json
+bw export --organizationid 00000000-0000-0000-0000-000000000000 --format json --raw >export.json
 ```
 
 Each mismatch prints the entry UUID, the check and the reason, never a value. Exit status is 0 when nothing is missing,
