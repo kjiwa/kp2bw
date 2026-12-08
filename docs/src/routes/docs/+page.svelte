@@ -16,7 +16,8 @@
 		{
 			flag: 'FILE',
 			env: 'KP2BW_KEEPASS_FILE',
-			default: 'Required for migration, preview, and KeePass URI reports',
+			default:
+				'Required for migration, preview, verify, and KeePass URI reports',
 			detail:
 				'Path to a KeePass 2.x database. May be omitted only in modes that do not read KeePass.',
 		},
@@ -69,7 +70,7 @@
 			env: 'KP2BW_BITWARDEN_PASSWORD',
 			default: 'Prompt securely',
 			detail:
-				'Password used to unlock Bitwarden. A source-only migration preview or KeePass URI report only needs the KeePass credentials.',
+				'Password used to unlock Bitwarden. A source-only migration preview, a verification, or a KeePass URI report only needs the KeePass credentials.',
 		},
 		{
 			id: 'target-vault',
@@ -255,6 +256,12 @@
 
 	const utilityOptions: Option[] = [
 		{
+			flag: '--verify EXPORT',
+			default: 'Off',
+			detail:
+				'Compare an unencrypted Bitwarden JSON export with FILE, report missing data by entry UUID without values, then exit. Expects a default login migration. Returns 1 on any mismatch. Run before --strip-ids and delete the plaintext export afterwards.',
+		},
+		{
 			flag: '--strip-ids',
 			env: 'KP2BW_STRIP_IDS',
 			default: 'Off',
@@ -371,6 +378,14 @@ python -m kp2bw [OPTIONS] FILE</code></pre>
 						<p>
 							<code>--report-uris keepass FILE</code>. Reads KeePass and changes
 							nothing; no bw CLI or Bitwarden password needed.
+						</p>
+					</article>
+					<article>
+						<h3>Verification</h3>
+						<p>
+							<code>FILE --verify export.json</code>. Compares KeePass with a
+							Bitwarden export and changes nothing; no bw CLI or Bitwarden
+							password needed.
 						</p>
 					</article>
 					<article>
@@ -622,7 +637,8 @@ kp2bw --preview=json --preview-target vault.kdbx</code></pre>
 						>vw</code>, or <code>bw</code>.
 					</li>
 					<li>
-						<code>--preview</code> and <code>--report-uris</code> are read-only.
+						<code>--preview</code>, <code>--verify</code>, and
+						<code>--report-uris</code> are read-only.
 						<code>--migrate-uris</code>
 						mutates matching fields. <code>--strip-ids</code> is irreversible.
 					</li>
@@ -663,6 +679,11 @@ kp2bw vault.kdbx
 
 # Preview the conversion before migrating
 kp2bw --preview=text vault.kdbx
+
+# Check an export of the migrated vault, then delete the plaintext file
+bw export --format json --raw &gt; export.json
+kp2bw vault.kdbx --verify export.json
+rm export.json
 
 # Organization; preserve full group paths as nested collections
 kp2bw -o 00000000-0000-0000-0000-000000000000 -c nested vault.kdbx

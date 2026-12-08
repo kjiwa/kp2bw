@@ -8,6 +8,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `kp2bw FILE --verify EXPORT` reports KeePass data missing from an unencrypted Bitwarden JSON export and exits 1 on any
+  mismatch. It reads the database and the export only and prints no values.
+
 ## [3.11.1] - 2026-11-25
 
 ### Fixed

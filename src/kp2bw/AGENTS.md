@@ -14,6 +14,7 @@ src/kp2bw/
 ├── item_sync.py        # Content signatures, compatibility, and sync stamps
 ├── otp.py              # KeePass/PPS OTP custom fields -> Bitwarden login.totp (pure, no I/O)
 ├── uri_mapping.py      # KeePass URL syntax -> Bitwarden login URIs + match modes
+├── verify.py           # --verify: KeePass database vs Bitwarden JSON export
 ├── bw_types.py         # Hand-written TypedDict types (supplements generated types)
 ├── bw_api_types.py    # Auto-generated from specs/vault-management-api.json (DO NOT EDIT)
 ├── console.py         # Shared Rich Console instance (stderr)
@@ -79,6 +80,8 @@ src/kp2bw/
   Checkpoint files contain hashes and IDs, never credentials or decrypted attachment contents.
 
 - Maintain behavior parity for `kp2bw.cli:main` and `python -m kp2bw`.
+- `verify.py` imports no conversion code, so it can catch conversion bugs. A change to what migration writes must
+  keep the accepted forms there in step. Tests: `tests/verify_test.py` (hand-built export), `cli_verify_test.py`.
 - `--preview [text|json]` prepares the same conversion payloads without Bitwarden credentials. Optional
   `--preview-target` reuses reconciliation through `PreviewTransport`; mutations affect only memory snapshots.
   `PreviewCheckpoint` reads an atomic snapshot without creating locks and simulates subsequent saves in memory.
