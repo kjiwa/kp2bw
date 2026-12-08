@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import platform
+import shutil
 import sys
 import textwrap
 from argparse import ArgumentParser, BooleanOptionalAction, HelpFormatter, Namespace
@@ -25,7 +26,12 @@ from .bw_serve import (
     resolve_cli_command,
 )
 from .console import console
-from .convert import COLLECTION_FOLDER_MODES, Converter, collect_keepass_uris
+from .convert import (
+    COLLECTION_FOLDER_MODES,
+    Converter,
+    collect_keepass_uris,
+    open_keepass_database,
+)
 from .doctor import collect_report, redact_report, render_report
 from .exceptions import BitwardenClientError, ConversionError
 from .fixups import FixupOptions, run_fixups
@@ -39,6 +45,7 @@ from .uri_mapping import (
     registrable_domain,
     uri_host,
 )
+from .verify import format_verify, load_export, verify
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +358,12 @@ def argparser() -> MyArgParser:
         help="With --preview: inspect the destination vault without modifying it.",
     )
     parser.add_argument(
+        "--verify",
+        metavar="EXPORT",
+        type=Path,
+        help="Check a Bitwarden JSON export against FILE, then exit.",
+    )
+    parser.add_argument(
         "--template-map",
         metavar="JSON",
         help="Template UUID and field overrides (requires --map-templates).",
@@ -659,6 +672,28 @@ def run_fixup(
         sys.exit(1)
 
 
+def run_verify(
+    keepass_file: str,
+    *,
+    password_arg: str | None,
+    keyfile: str | None,
+    export_path: Path,
+) -> None:
+    """Report KeePass data missing from a Bitwarden export; exit 1 on any."""
+    password = read_password(
+        password_arg, "Please enter your KeePass 2.x db password: "
+    )
+    try:
+        kp = open_keepass_database(keepass_file, password, keyfile)
+        export = load_export(export_path)
+    except ConversionError as exc:
+        fail(exc)
+    mismatches = verify(kp, export)
+    print(format_verify(kp, export, mismatches, shutil.get_terminal_size().columns))
+    if mismatches:
+        sys.exit(1)
+
+
 def print_uri_report(uris: list[str], source: str) -> None:
     """Print the read-only URI collision report to stdout (changes nothing).
 
@@ -848,6 +883,8 @@ def main() -> None:
 
     if (args.entry_id or args.item_id) and args.doctor:
         argparser().error("Item selection cannot be combined with --doctor")
+    if args.verify and args.doctor:
+        argparser().error("--verify cannot be combined with --doctor")
     if args.doctor:
         report = collect_report()
         if args.redact:
@@ -981,6 +1018,19 @@ def main() -> None:
     # (and the KeePass password prompt below) is skipped for them.
     if args.preview_target and not args.preview:
         argparser().error("--preview-target requires --preview")
+    if args.verify and (
+        args.preview
+        or args.entry_id
+        or args.item_id
+        or fixup
+        or strip_ids
+        or migrate_uris
+        or report_uris
+    ):
+        argparser().error(
+            "--verify cannot be combined with preview, item selection, "
+            "maintenance or URI reports"
+        )
     if args.preview and (fixup or strip_ids or migrate_uris or report_uris):
         argparser().error(
             "--preview cannot be combined with maintenance or URI reports"
@@ -1043,6 +1093,17 @@ def main() -> None:
         except (ConversionError, OSError, ValueError) as exc:
             fail(exc)
         print_uri_report(uris, "keepass")
+        return
+
+    # --verify compares the database with an export file: no bw CLI either.
+    if args.verify:
+        assert args.keepass_file is not None
+        run_verify(
+            args.keepass_file,
+            password_arg=args.kp_pw,
+            keyfile=args.kp_keyfile,
+            export_path=args.verify,
+        )
         return
 
     # Verify the Bitwarden CLI is available before prompting for secrets, so the

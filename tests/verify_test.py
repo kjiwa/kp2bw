@@ -110,13 +110,23 @@ class Fixture:
         self.db.save()
         self.kp = PyKeePass(path, password="synthetic")
 
-    def entry(self, key: str, **values: str) -> Entry:
+    def entry(
+        self,
+        key: str,
+        *,
+        title: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        url: str | None = None,
+        notes: str | None = None,
+    ) -> Entry:
         entry = self.db.add_entry(
             self.db.root_group,
-            values.pop("title", key),
-            values.pop("username", f"user-{key}"),
-            values.pop("password", f"pw-{key}"),
-            **values,
+            key if title is None else title,
+            f"user-{key}" if username is None else username,
+            f"pw-{key}" if password is None else password,
+            url=url,
+            notes=notes,
         )
         self.ids[key] = entry.uuid.hex.upper()
         return entry
@@ -367,6 +377,16 @@ def fields(items: dict[str, ExportItem], key: str) -> list[ExportField]:
     return value
 
 
+def list_attachments(items: dict[str, ExportItem]) -> None:
+    """Give every item the ``attachments`` list its file records name."""
+    for value in items.values():
+        value["attachments"] = [
+            {"id": json.loads(f.get("value") or "")["id"]}
+            for f in value.get("fields") or []
+            if (f.get("name") or "").startswith("KP2BW_FILE_")
+        ]
+
+
 def mutations(fixture: Fixture) -> list[tuple[str, str, str, Mutation]]:
     """``(label, entry key, expected check, mutation)``."""
 
@@ -433,6 +453,7 @@ def mutations(fixture: Fixture) -> list[tuple[str, str, str, Mutation]]:
         fields(items, "files")[1] = file_field(3, "file.bin", b"other")
 
     def unlisted_attachment(items: dict[str, ExportItem]) -> None:
+        list_attachments(items)
         items["files"]["attachments"] = []
 
     def alias_uri(items: dict[str, ExportItem]) -> None:
@@ -468,8 +489,13 @@ def mutations(fixture: Fixture) -> list[tuple[str, str, str, Mutation]]:
 
 
 def check_clean(fixture: Fixture) -> list[str]:
-    found = verify(fixture.kp, fixture.export())
-    return [f"clean export: {found}"] if found else []
+    listed = copy.deepcopy(fixture.items)
+    list_attachments(listed)
+    failures: list[str] = []
+    for label, items in (("clean", fixture.items), ("listed", listed)):
+        if found := verify(fixture.kp, fixture.export(items)):
+            failures.append(f"{label} export: {found}")
+    return failures
 
 
 def check_mutations(fixture: Fixture) -> list[str]:
