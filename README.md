@@ -242,7 +242,7 @@ A migration can succeed and still leave something behind, such as a rejected URL
 vault and compare it with the database:
 
 ```bash
-bw export --format json --raw > export.json
+bw export --format json --raw >export.json
 kp2bw passwords.kdbx --verify export.json
 rm export.json
 ```
