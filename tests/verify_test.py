@@ -5,7 +5,8 @@ import copy
 import hashlib
 import json
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,12 +14,14 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from pykeepass import Entry, PyKeePass, create_database
 
+from kp2bw.exceptions import ConversionError
 from kp2bw.verify import (
     Export,
     ExportField,
     ExportItem,
     ExportLogin,
     format_verify,
+    load_export,
     verify,
 )
 
@@ -526,13 +529,208 @@ def check_non_ascii_name() -> list[str]:
     return [f"non-ASCII field name: {found} {text!r}"]
 
 
+class Scratch:
+    """A small database for one loss class, reloaded as ``--verify`` reads it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.db = create_database(path, password="synthetic")
+
+    def entry(
+        self,
+        title: str,
+        *,
+        username: str = "user",
+        password: str = "pw-scratch",
+        url: str | None = None,
+        properties: dict[str, str] | None = None,
+    ) -> Entry:
+        entry = self.db.add_entry(
+            self.db.root_group, title, username, password, url=url
+        )
+        for key, value in (properties or {}).items():
+            entry.set_custom_property(key, value)
+        return entry
+
+    def alias(
+        self,
+        title: str,
+        target: Entry,
+        *,
+        url: str | None = None,
+        properties: dict[str, str] | None = None,
+    ) -> Entry:
+        return self.entry(
+            title,
+            username=f"{{REF:U@I:{target.uuid.hex.upper()}}}",
+            url=url,
+            properties=properties,
+        )
+
+    def found(self, *items: ExportItem) -> list[tuple[str, str, str]]:
+        self.db.save()
+        kp = PyKeePass(self.path, password="synthetic")
+        mismatches = verify(kp, {"folders": [], "items": list(items)})
+        return [(m.entry_id, m.check, m.reason) for m in mismatches]
+
+
+@contextmanager
+def scratch() -> Generator[Scratch]:
+    with tempfile.TemporaryDirectory() as directory:
+        yield Scratch(Path(directory) / "scratch.kdbx")
+
+
+def check_duplicate_uuid() -> list[str]:
+    with scratch() as db:
+        first = db.entry("first", password="pw-first")
+        second = db.entry("second")
+        second.uuid = first.uuid
+        found = db.found(item(second))
+    expected = (first.uuid.hex.upper(), "pairing")
+    if [(entry, check) for entry, check, _ in found] == [expected]:
+        return []
+    return [f"duplicate source UUID: {found}"]
+
+
+def check_organization_export() -> list[str]:
+    with tempfile.TemporaryDirectory() as directory:
+        db = create_database(Path(directory) / "org.kdbx", password="synthetic")
+        group = db.add_group(db.root_group, "Web")
+        entry = db.add_entry(group, "n", "u", "p")
+        export = json.loads(
+            json.dumps({
+                "encrypted": False,
+                "collections": [{"id": "c", "name": "Web"}],
+                "items": [item(entry)],
+            })
+        )
+        found = verify(db, export)
+    return [f"organization export: {found}"] if found else []
+
+
+def check_unconverted_passkey() -> list[str]:
+    properties = {
+        "KPEX_PASSKEY_CREDENTIAL_ID": CREDENTIAL_ID,
+        "KPEX_PASSKEY_USERNAME": "field-value",
+    }
+    kept = [field(name, value, 1) for name, value in properties.items()]
+    failures: list[str] = []
+    for label, stored, lost in (
+        ("kept", kept, []),
+        ("one lost", kept[:1], ["KPEX_PASSKEY_USERNAME"]),
+        ("all lost", [], list(properties)),
+    ):
+        with scratch() as db:
+            entry = db.entry("passkey", properties=properties)
+            found = db.found(item(entry, fields=stored))
+        expected = ["source passkey is incomplete or unreadable"] + [
+            f"{name} not preserved" for name in lost
+        ]
+        if [reason for _, _, reason in found] != expected:
+            failures.append(f"unconverted passkey, {label}: {found}")
+    return failures
+
+
+def check_unmergeable_otp_aliases() -> list[str]:
+    """The converter imports each of these aliases as a separate item."""
+    uri = f"otpauth://totp/label?secret={TOTP_BASE32}"
+    cases: tuple[tuple[str, dict[str, str]], ...] = (
+        ("period only", {"TimeOtp-Period": "60"}),
+        ("tray settings only", {"TOTP Settings": "30;6"}),
+        ("pps digits only", {"TOTPDigits": "8"}),
+        ("blank secret", {"TimeOtp-Secret": "   "}),
+        (
+            "unused setting",
+            {"TimeOtp-Secret-Base32": TOTP_BASE32, "TOTPDigits": "6"},
+        ),
+        (
+            "two secrets",
+            {
+                "TimeOtp-Secret-Base32": TOTP_BASE32,
+                "TimeOtp-Secret-Hex": TOTP_SECRET.hex(),
+            },
+        ),
+        ("beside otp", {"otp": uri, "TimeOtp-Secret-Base32": TOTP_BASE32}),
+        ("hotp", {"HmacOtp-Secret": "hotp-value"}),
+    )
+    failures: list[str] = []
+    for label, properties in cases:
+        with scratch() as db:
+            target = db.entry("target")
+            custom = dict(properties)
+            otp = custom.pop("otp", None)
+            alias = db.alias("alias", target, properties=custom)
+            if otp:
+                alias.otp = otp
+            found = db.found(item(target, login={"totp": TOTP_BASE32}))
+        expected = [(alias.uuid.hex.upper(), "pairing", "no item")]
+        if found != expected:
+            failures.append(f"unmergeable alias, {label}: {found}")
+    return failures
+
+
+def check_alias_url_deduplication() -> list[str]:
+    with scratch() as db:
+        target = db.entry("target", url="https://a.example/app/")
+        db.alias(
+            "onto referent",
+            target,
+            properties={"KP2A_URL": "https://a.example/app/*"},
+        )
+        db.alias("plain sibling", target, url="https://b.example/app/")
+        db.alias(
+            "onto sibling",
+            target,
+            properties={"KP2A_URL": '"https://b.example/app/"'},
+        )
+        uris: ExportLogin = {
+            "uris": [
+                {"uri": "https://a.example/app/"},
+                {"uri": "https://b.example/app/"},
+            ]
+        }
+        found = db.found(item(target, login=uris))
+    return [f"alias URL deduplication: {found}"] if found else []
+
+
+def check_blank_otp_secret() -> list[str]:
+    with scratch() as db:
+        entry = db.entry("blank", properties={"TimeOtp-Secret": "   "})
+        found = db.found(item(entry, fields=[field("TimeOtp-Secret", "   ")]))
+    return [f"blank OTP secret: {found}"] if found else []
+
+
+def check_export_encodings() -> list[str]:
+    failures: list[str] = []
+    text = json.dumps({"encrypted": False, "items": []})
+    with tempfile.TemporaryDirectory() as directory:
+        for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+            path = Path(directory) / f"{encoding}.json"
+            path.write_text(text, encoding=encoding)
+            try:
+                load_export(path)
+            except ConversionError as error:
+                failures.append(f"{encoding} export: {error}")
+    return failures
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
         fixture = Fixture(Path(directory))
         failures = (
             check_clean(fixture) + check_mutations(fixture) + check_render(fixture)
         )
-    failures += check_non_ascii_name()
+    for check in (
+        check_non_ascii_name,
+        check_duplicate_uuid,
+        check_organization_export,
+        check_unconverted_passkey,
+        check_unmergeable_otp_aliases,
+        check_alias_url_deduplication,
+        check_blank_otp_secret,
+        check_export_encodings,
+    ):
+        failures += check()
     if failures:
         raise AssertionError("\n".join(failures))
 

@@ -685,6 +685,12 @@ bw export --format json --raw &gt; export.json
 kp2bw vault.kdbx --verify export.json
 rm export.json
 
+# After an organization migration (folders are not checked)
+bw export --organizationid 00000000-0000-0000-0000-000000000000 \
+  --format json --raw &gt; export.json
+kp2bw vault.kdbx --verify export.json
+rm export.json
+
 # Organization; preserve full group paths as nested collections
 kp2bw -o 00000000-0000-0000-0000-000000000000 -c nested vault.kdbx
 

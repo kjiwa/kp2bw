@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import textwrap
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -181,6 +182,8 @@ class Target:
     item: ExportItem
     folders: Mapping[str, str] | None
     files: tuple[FileRecord, ...]
+    # URLs of every entry merged into this item, for checking an alias.
+    shared_urls: frozenset[str] = frozenset()
 
     @property
     def login(self) -> ExportLogin:
@@ -206,9 +209,10 @@ def show(name: str) -> str:
 
 def load_export(path: Path) -> Export:
     try:
-        data: object = json.loads(path.read_text(encoding="utf-8"))
+        # Bytes, so a BOM selects the encoding: Windows PowerShell redirects as UTF-16.
+        data: object = json.loads(path.read_bytes())
     except OSError, UnicodeError, json.JSONDecodeError:
-        raise ConversionError("Could not read the export as UTF-8 JSON") from None
+        raise ConversionError("Could not read the export as JSON") from None
     if isinstance(data, dict):
         export = cast(dict[str, object], data)
         if export.get("encrypted"):
@@ -263,7 +267,7 @@ def read_properties(entry: Entry) -> tuple[Property, ...]:
                 else key,
                 value=node.text,
                 protected=node.get("Protected") == "True"
-                or key in OTP_SECRETS
+                or (key in OTP_SECRETS and (escaped or bool(node.text.strip())))
                 or key.startswith(PASSKEY_PREFIX),
             )
         )
@@ -396,15 +400,23 @@ def url_survives(url: str, uris: list[ExportUri], plain: set[str]) -> bool:
     return False
 
 
+def source_urls(source: Source) -> list[tuple[str, str]]:
+    """The entry's non-blank web URLs as ``(key, url)``."""
+    urls = [("URL", source.entry.url or "")] + [
+        (key, value)
+        for key, value in source.unescaped().items()
+        if URL_KEY.fullmatch(key)
+    ]
+    return [(key, url.strip()) for key, url in urls if url.strip()]
+
+
 def check_uris(source: Source, target: Target) -> Iterator[str]:
     properties = source.unescaped()
     uris = target.login.get("uris") or []
-    urls = [("URL", source.entry.url or "")] + [
-        (key, value) for key, value in properties.items() if URL_KEY.fullmatch(key)
-    ]
-    plain = {url.strip() for _, url in urls}
+    urls = source_urls(source)
+    plain = {url for _, url in urls} | target.shared_urls
     for key, url in urls:
-        if url.strip() and not url_survives(url.strip(), uris, plain):
+        if not url_survives(url, uris, plain):
             yield f"{key} not preserved"
     stored = {uri.get("uri") for uri in uris}
     for key, value in properties.items():
@@ -549,10 +561,8 @@ def passkey_key_value(pem: str) -> str | None:
     return base64.urlsafe_b64encode(der).decode().rstrip("=")
 
 
-def check_passkey(source: Source, target: Target) -> Iterator[str]:
-    properties = source.unescaped()
-    if not any(key.startswith(PASSKEY_PREFIX) for key in properties):
-        return
+def passkey_failure(properties: Mapping[str, str], target: Target) -> str | None:
+    """Why no stored passkey matches the source attributes, if none does."""
     credential_id, pem, relying_party, user_handle = (
         properties.get(PASSKEY_PREFIX + suffix, "")
         for suffix in (
@@ -564,15 +574,34 @@ def check_passkey(source: Source, target: Target) -> Iterator[str]:
     )
     key_value = passkey_key_value(pem)
     if not (credential_id and relying_party and user_handle and key_value):
-        yield "source passkey is incomplete or unreadable"
-    elif not any(
+        return "source passkey is incomplete or unreadable"
+    if any(
         stored.get("credentialId") in {credential_id, "b64." + credential_id}
         and stored.get("rpId") == relying_party
         and stored.get("userHandle") == user_handle
         and stored.get("keyValue", "").rstrip("=") == key_value
         for stored in target.login.get("fido2Credentials") or []
     ):
-        yield "passkey not preserved"
+        return None
+    return "passkey not preserved"
+
+
+def check_passkey(source: Source, target: Target) -> Iterator[str]:
+    attributes = [
+        prop
+        for prop in source.properties
+        if prop.name == prop.key and prop.key.startswith(PASSKEY_PREFIX)
+    ]
+    if not attributes:
+        return
+    failure = passkey_failure(source.unescaped(), target)
+    if failure is None:
+        return
+    yield failure
+    # Without a native passkey the attributes themselves must be kept.
+    for prop in attributes:
+        if not field_survives(prop, source, target):
+            yield f"{show(prop.name)} not preserved"
 
 
 def previous_passwords(source: Source) -> list[str]:
@@ -655,8 +684,13 @@ ALIAS_CHECKS: tuple[tuple[str, Check], ...] = (
 
 
 def check_pairing(
-    sources: Mapping[str, Source], items: Mapping[str, list[ExportItem]]
+    entry_ids: list[str], items: Mapping[str, list[ExportItem]]
 ) -> Iterator[Mismatch]:
+    sources = Counter(entry_ids)
+    for entry_id, count in sources.items():
+        if count > 1:
+            reason = f"{count} KeePass entries share this UUID"
+            yield Mismatch(entry_id, "pairing", reason)
     for entry_id, matches in items.items():
         if entry_id not in sources:
             reason = "item has no KeePass entry outside the Recycle Bin"
@@ -674,10 +708,23 @@ def alias_targets(entry: Entry) -> set[str]:
     }
 
 
+def mergeable_otp_keys(source: Source) -> set[str]:
+    """The custom fields an alias can fold into its referent's ``login.totp``."""
+    properties = source.unescaped()
+    secrets = [key for key in properties if key in OTP_SECRETS]
+    if (source.entry.otp or "").strip() or len(secrets) != 1:
+        return set()
+    [secret] = secrets
+    if not properties[secret].strip() or source_totp(secret, properties) is None:
+        return set()
+    settings = OTP_CONFIG.get(secret, ())
+    return {secret} | {key for key in settings if properties.get(key, "").strip()}
+
+
 def is_mergeable_alias(source: Source) -> bool:
     """Whether everything the alias holds fits on its referent's item."""
     entry = source.entry
-    mergeable = OTP_SECRETS.union(*OTP_CONFIG.values())
+    mergeable = mergeable_otp_keys(source)
     return not (
         entry.notes or entry.attachments or entry.tags or entry.expires or entry.history
     ) and all(
@@ -719,28 +766,46 @@ def check_item(
             yield Mismatch(entry_id, name, reason)
 
 
+def shared_urls(
+    merged: Mapping[str, str | None], sources: Mapping[str, Source]
+) -> dict[str, frozenset[str]]:
+    """The URLs contributed to each paired item, by its entry id."""
+    urls: dict[str, set[str]] = {}
+    for entry_id, paired in merged.items():
+        if paired is not None:
+            found = (url for _, url in source_urls(sources[entry_id]))
+            urls.setdefault(paired, set()).update(found)
+    return {paired: frozenset(found) for paired, found in urls.items()}
+
+
 def verify(kp: PyKeePass, export: Export) -> list[Mismatch]:
-    sources = {e.uuid.hex.upper(): read_source(kp, e) for e in source_entries(kp)}
+    entries = source_entries(kp)
+    sources = {e.uuid.hex.upper(): read_source(kp, e) for e in entries}
     items = items_by_entry_id(export)
     folders = (
         {f.get("id") or "": f.get("name", "") for f in export["folders"]}
         if "folders" in export
         else None
     )
+    merged = {entry_id: merged_into(entry_id, sources, items) for entry_id in sources}
+    urls = shared_urls(merged, sources)
 
-    def target(item: ExportItem) -> Target:
-        return Target(item, folders, file_records(item))
-
-    mismatches = list(check_pairing(sources, items))
+    mismatches = list(check_pairing([e.uuid.hex.upper() for e in entries], items))
     for entry_id, source in sources.items():
-        paired = merged_into(entry_id, sources, items)
+        paired = merged[entry_id]
         if paired is None:
             mismatches.append(Mismatch(entry_id, "pairing", "no item"))
         elif len(items[paired]) == 1:
-            checks = CHECKS if paired == entry_id else ALIAS_CHECKS
-            mismatches.extend(
-                check_item(entry_id, source, target(items[paired][0]), checks)
+            item = items[paired][0]
+            alias = paired != entry_id
+            target = Target(
+                item,
+                folders,
+                file_records(item),
+                urls[paired] if alias else frozenset(),
             )
+            checks = ALIAS_CHECKS if alias else CHECKS
+            mismatches.extend(check_item(entry_id, source, target, checks))
     return mismatches
 
 

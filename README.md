@@ -247,6 +247,13 @@ kp2bw passwords.kdbx --verify export.json
 rm export.json
 ```
 
+After an organization migration (`-o`), export the organization instead; an organization export has no folders, so they
+are not checked:
+
+```bash
+bw export --organizationid <ORG_ID> --format json --raw >export.json
+```
+
 Each mismatch prints the entry UUID, the check and the reason, never a value. Exit status is 0 when nothing is missing,
 1 otherwise. It needs no Bitwarden CLI or password and changes nothing. It expects a default login migration, so entries
 excluded by filters, items imported with `--no-folder` from a grouped database and items mapped to other types are
