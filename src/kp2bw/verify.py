@@ -120,10 +120,6 @@ class ExportLogin(TypedDict, total=False):
     fido2Credentials: list[ExportPasskey] | None
 
 
-class ExportAttachment(TypedDict, total=False):
-    id: str
-
-
 class ExportItem(TypedDict, total=False):
     type: int
     name: str
@@ -132,7 +128,6 @@ class ExportItem(TypedDict, total=False):
     fields: list[ExportField] | None
     login: ExportLogin | None
     passwordHistory: list[ExportHistory] | None
-    attachments: list[ExportAttachment] | None
 
 
 class ExportFolder(TypedDict, total=False):
@@ -303,9 +298,8 @@ def items_by_entry_id(export: Export) -> dict[str, list[ExportItem]]:
     return paired
 
 
-def file_records(item: ExportItem, *, listed: bool) -> tuple[FileRecord, ...]:
-    """Attachment associations; with *listed*, only those the item still holds."""
-    held = {a.get("id") for a in item.get("attachments") or []}
+def file_records(item: ExportItem) -> tuple[FileRecord, ...]:
+    """Attachment associations; the export does not list the files themselves."""
     records: list[FileRecord] = []
     for field in item.get("fields") or []:
         if not (field.get("name") or "").startswith(FILE_PREFIX):
@@ -317,8 +311,6 @@ def file_records(item: ExportItem, *, listed: bool) -> tuple[FileRecord, ...]:
         if not isinstance(value, dict):
             continue
         record = cast(dict[str, object], value)
-        if listed and record.get("id") not in held:
-            continue
         records.append(FileRecord(str(record.get("name")), str(record.get("sha256"))))
     return tuple(records)
 
@@ -735,10 +727,9 @@ def verify(kp: PyKeePass, export: Export) -> list[Mismatch]:
         if "folders" in export
         else None
     )
-    listed = any("attachments" in item for item in export.get("items", []))
 
     def target(item: ExportItem) -> Target:
-        return Target(item, folders, file_records(item, listed=listed))
+        return Target(item, folders, file_records(item))
 
     mismatches = list(check_pairing(sources, items))
     for entry_id, source in sources.items():

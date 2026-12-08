@@ -377,16 +377,6 @@ def fields(items: dict[str, ExportItem], key: str) -> list[ExportField]:
     return value
 
 
-def list_attachments(items: dict[str, ExportItem]) -> None:
-    """Give every item the ``attachments`` list its file records name."""
-    for value in items.values():
-        value["attachments"] = [
-            {"id": json.loads(f.get("value") or "")["id"]}
-            for f in value.get("fields") or []
-            if (f.get("name") or "").startswith("KP2BW_FILE_")
-        ]
-
-
 def mutations(fixture: Fixture) -> list[tuple[str, str, str, Mutation]]:
     """``(label, entry key, expected check, mutation)``."""
 
@@ -452,10 +442,6 @@ def mutations(fixture: Fixture) -> list[tuple[str, str, str, Mutation]]:
     def attachment(items: dict[str, ExportItem]) -> None:
         fields(items, "files")[1] = file_field(3, "file.bin", b"other")
 
-    def unlisted_attachment(items: dict[str, ExportItem]) -> None:
-        list_attachments(items)
-        items["files"]["attachments"] = []
-
     def alias_uri(items: dict[str, ExportItem]) -> None:
         del (login(items, "target").get("uris") or [])[1]
 
@@ -482,20 +468,14 @@ def mutations(fixture: Fixture) -> list[tuple[str, str, str, Mutation]]:
         ("history gap", "history", "history", history),
         ("tag lost", "meta", "metadata", tag),
         ("attachment hash off", "files", "attachments", attachment),
-        ("attachment not listed", "files", "attachments", unlisted_attachment),
         ("alias uri lost", "alias_user", "uris", alias_uri),
         ("alias totp lost", "alias_password", "totp", alias_totp),
     ]
 
 
 def check_clean(fixture: Fixture) -> list[str]:
-    listed = copy.deepcopy(fixture.items)
-    list_attachments(listed)
-    failures: list[str] = []
-    for label, items in (("clean", fixture.items), ("listed", listed)):
-        if found := verify(fixture.kp, fixture.export(items)):
-            failures.append(f"{label} export: {found}")
-    return failures
+    found = verify(fixture.kp, fixture.export(fixture.items))
+    return [f"clean export: {found}"] if found else []
 
 
 def check_mutations(fixture: Fixture) -> list[str]:

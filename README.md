@@ -250,8 +250,8 @@ rm export.json
 Each mismatch prints the entry UUID, the check and the reason, never a value. Exit status is 0 when nothing is missing,
 1 otherwise. It needs no Bitwarden CLI or password and changes nothing. It expects a default login migration, so entries
 excluded by filters, items imported with `--no-folder` from a grouped database and items mapped to other types are
-reported. Attachments are compared by the hashes kp2bw records on each item, and `history.json` archives are not
-checked.
+reported. Attachments are compared by the hashes kp2bw records on each item, since the export does not list files, and
+`history.json` archives are not checked.
 
 Verify before `--strip-ids`, which removes the fields that pair items with entries. The export is plaintext: delete it
 afterwards.

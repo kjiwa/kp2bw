@@ -97,6 +97,7 @@ jobs:
             history_updates = 80
             field_limits = 63
             field_limits_org = 80
+            verify = 60
             scope = 72
             scope_report = 77
             scope_migrate_uris = 79
